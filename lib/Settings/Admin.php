@@ -23,7 +23,7 @@ use OCP\Settings\IDeclarativeSettingsFormWithHandlers;
  */
 class Admin implements IDeclarativeSettingsFormWithHandlers {
 
-	private const DOCUMENTATION_URL = 'https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html#page-segmentation-method';
+	private const DOCUMENTATION_URL = 'https://github.com/Rubilmax/files_fulltextsearch_tesseract#configure';
 
 
 	public function __construct(
@@ -49,49 +49,12 @@ class Admin implements IDeclarativeSettingsFormWithHandlers {
 				$this->field(
 					ConfigService::TESSERACT_ENABLED,
 					$this->l->t('Enable OCR'),
-					DeclarativeSettingsTypes::CHECKBOX,
-					$this->l->t('Extract searchable text with Tesseract.'),
-				),
-				$this->field(
-					ConfigService::TESSERACT_PSM,
-					$this->l->t('Page segmentation method'),
-					DeclarativeSettingsTypes::NUMBER,
-				),
-				$this->field(
-					ConfigService::TESSERACT_LANG,
-					$this->l->t('Languages'),
-					DeclarativeSettingsTypes::TEXT,
-					$this->l->t('Comma-separated list of installed Tesseract languages.'),
-				),
-				$this->field(
-					ConfigService::TESSERACT_CPU_BUDGET,
-					$this->l->t('OCR CPU budget'),
-					DeclarativeSettingsTypes::NUMBER,
-					$this->l->t('Maximum CPU threads shared by all OCR jobs; defaults to half of the available CPUs.'),
-				),
-				$this->field(
-					ConfigService::TESSERACT_PARALLEL_JOBS,
-					$this->l->t('Parallel OCR jobs'),
-					DeclarativeSettingsTypes::NUMBER,
-					$this->l->t('Maximum files processed at once, additionally constrained by the CPU budget.'),
-				),
-				$this->field(
-					ConfigService::TESSERACT_THREADS,
-					$this->l->t('Threads per OCR job'),
-					DeclarativeSettingsTypes::NUMBER,
-					$this->l->t('Maximum Tesseract threads per file; all files share the CPU budget.'),
+					$this->l->t('Extract searchable text from images with Apache Tika.'),
 				),
 				$this->field(
 					ConfigService::TESSERACT_PDF,
 					$this->l->t('PDF OCR'),
-					DeclarativeSettingsTypes::CHECKBOX,
-					$this->l->t('OCR PDF pages with meaningful raster images; requires Poppler pdfimages.'),
-				),
-				$this->field(
-					ConfigService::TESSERACT_PDF_LIMIT,
-					$this->l->t('Limit PDF pages'),
-					DeclarativeSettingsTypes::NUMBER,
-					$this->l->t('Limit PDF OCR to the first number of pages; zero means no limit.'),
+					$this->l->t('Extract searchable text from images embedded in PDFs.'),
 				),
 			],
 		];
@@ -104,30 +67,20 @@ class Admin implements IDeclarativeSettingsFormWithHandlers {
 
 
 	public function setValue(string $fieldId, mixed $value, IUser $user): void {
-		$this->configService->setConfig([$fieldId => $value]);
+		$this->configService->setFlag($fieldId, $value);
 	}
 
 
 	/**
 	 * @return array<string, mixed>
 	 */
-	private function field(string $id, string $title, string $type, ?string $description = null): array {
-		$default = $this->configService->getDefaultValue($id);
-		if ($type === DeclarativeSettingsTypes::CHECKBOX || $type === DeclarativeSettingsTypes::NUMBER) {
-			$default = (int)$default;
-		}
-
-		$field = [
+	private function field(string $id, string $title, string $description): array {
+		return [
 			'id' => $id,
 			'title' => $title,
-			'type' => $type,
-			'default' => $default,
+			'type' => DeclarativeSettingsTypes::CHECKBOX,
+			'default' => (int)$this->configService->getDefaultValue($id),
+			'description' => $description,
 		];
-		if ($description !== null) {
-			$field['description'] = $description;
-		}
-
-		return $field;
 	}
-
 }

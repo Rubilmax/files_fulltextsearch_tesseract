@@ -73,8 +73,7 @@ clean:
 
 # composer packages
 composer:
-	composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader \
-		--ignore-platform-req=ext-imagick
+	composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
 
 appstore: clean composer
 	mkdir -p $(sign_dir)

@@ -12,13 +12,10 @@
 
 Extension to the _Full text search - Files_ app that extracts searchable text from images and PDFs before indexing.
 
-This app uses [Tesseract OCR for PHP](https://github.com/thiagoalessio/tesseract-ocr-for-php),
-which is a wrapper for the command line program [Tesseract OCR](https://github.com/tesseract-ocr/tesseract)
-
-Tesseract must be installed locally, and configured.
+This app sends eligible files to an Apache Tika 4.2 server for OCR before indexing.
 	]]>
 	</description>
-	<version>35.0.0</version>
+	<version>35.0.1</version>
 	<licence>AGPL-3.0-or-later</licence>
 	<author>Maxence Lange</author>
 	<namespace>Files_FullTextSearch_Tesseract</namespace>
@@ -32,8 +29,6 @@ Tesseract must be installed locally, and configured.
 	<screenshot>https://raw.githubusercontent.com/nextcloud/fulltextsearch/master/screenshots/0.3.0.png</screenshot>
 	<dependencies>
 		<php min-version="8.2"/>
-		<command>tesseract</command>
-		<lib>imagick</lib>
 		<nextcloud min-version="31" max-version="35"/>
 	</dependencies>
 

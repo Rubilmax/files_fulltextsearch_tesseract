@@ -8,449 +8,112 @@ declare(strict_types=1);
 
 namespace OCA\Files_FullTextSearch_Tesseract\Service;
 
-
 use OCP\EventDispatcher\GenericEvent;
 use OCP\Files\File;
 use OCP\Files_FullTextSearch\Model\AFilesDocument;
 use OCP\FullTextSearch\Model\IIndexDocument;
 use OCP\FullTextSearch\Model\ISearchRequest;
-use Psr\Log\LoggerInterface;
-use Spatie\PdfToImage\Exceptions\PageDoesNotExist;
-use Spatie\PdfToImage\Pdf;
-use thiagoalessio\TesseractOCR\Option;
-use thiagoalessio\TesseractOCR\TesseractOCR;
-use Throwable;
+use OCP\Http\Client\IClientService;
+use RuntimeException;
 
-
-/**
- * Class TesseractService
- *
- * @package OCA\Files_FullTextSearch_Tesseract\Service
- */
 class TesseractService {
+
+	private const MIME_TYPES = [
+		'png' => 'image/png',
+		'jpg' => 'image/jpeg',
+		'jpeg' => 'image/jpeg',
+		'tif' => 'image/tiff',
+		'tiff' => 'image/tiff',
+		'djvu' => 'image/vnd.djvu',
+		'pdf' => 'application/pdf',
+	];
 
 	public function __construct(
 		private ConfigService $configService,
-		private LocalFileService $localFileService,
-		private OcrJobLimiter $ocrJobLimiter,
-		private PdfContentInspector $pdfContentInspector,
-		private PdfPageRenderer $pdfPageRenderer,
-		private ProcessPriorityService $processPriorityService,
-		private LoggerInterface $logger
+		private IClientService $clientService,
 	) {
 	}
 
-
-	/**
-	 * @param string $mimeType
-	 * @param string $extension
-	 *
-	 * @return bool
-	 */
-	public function parsedMimeType(string $mimeType, string $extension): bool {
-		$mimeType = strtolower(trim(explode(';', $mimeType, 2)[0]));
-		$extension = strtolower($extension);
-		$ocrMimes = [
-			'image/png',
-			'image/jpeg',
-			'image/tiff',
-			'image/vnd.djvu',
-			'application/pdf'
-		];
-
-		if (in_array($mimeType, $ocrMimes, true)) {
-			return true;
-		}
-
-		if ($mimeType === 'application/octet-stream') {
-			return $this->parsedExtension($extension);
-		}
-
-		return false;
-	}
-
-
-	/**
-	 * @param GenericEvent $e
-	 */
-	public function onFileIndexing(GenericEvent $e): void {
-		$file = $e->getArgument('file');
-		if (!$file instanceof File) {
+	public function onFileIndexing(GenericEvent $event): void {
+		$file = $event->getArgument('file');
+		$document = $event->getArgument('document');
+		if (!$file instanceof File || !$document instanceof AFilesDocument
+			|| !$document instanceof IIndexDocument || !$this->configService->isEnabled()) {
 			return;
 		}
 
-		$document = $e->getArgument('document');
-		if (!$document instanceof AFilesDocument || !$document instanceof IIndexDocument) {
-			return;
-		}
-
-		$this->extractContentUsingTesseractOCR($document, $file);
-	}
-
-
-	/**
-	 * @param GenericEvent $e
-	 */
-	public function onSearchRequest(GenericEvent $e): void {
-		$request = $e->getArgument('request');
-		if (!$request instanceof ISearchRequest) {
-			return;
-		}
-
-		$request->addPart('ocr');
-	}
-
-
-	/**
-	 * @param AFilesDocument&IIndexDocument $document
-	 * @param File $file
-	 */
-	private function extractContentUsingTesseractOCR(
-		AFilesDocument&IIndexDocument $document,
-		File $file
-	): void {
-		try {
-			if (!$this->configService->isEnabled()) {
-				return;
-			}
-
-			$extension = pathinfo($document->getPath(), PATHINFO_EXTENSION);
-
-			if (!$this->parsedMimeType($document->getMimetype(), $extension)) {
-				return;
-			}
-
-			$this->logger->debug(
-				'extracting content using TesseractOCR',
-				[
-					'documentId' => $document->getId(),
-					'path' => $document->getPath(),
-					'mime' => $document->getMimetype(),
-					'extension' => $extension
-				]
-			);
-
-			if ($this->ocrPdf($document, $file)) {
-				return;
-			}
-
-			$content = $this->ocrFile($file);
-		} catch (Throwable $e) {
-			$this->logger->notice(
-				'Failed to extract content using Tesseract OCR',
-				[
-					'exception' => $e,
-					'documentId' => $document->getId(),
-					'path' => $document->getPath()
-				]
-			);
-
-			return;
-		}
-
-		$document->setContent(base64_encode($content), IIndexDocument::ENCODED_BASE64);
-	}
-
-
-	/**
-	 * @param File $file
-	 *
-	 * @return string
-	 */
-	private function ocrFile(File $file): string {
-		return $this->ocrJobLimiter->run(function () use ($file): string {
-			return $this->localFileService->runWithLocalFile(
-				$file,
-				fn (string $path): string => $this->ocrFileFromPath($path)
-			);
-		});
-	}
-
-
-	/**
-	 * @param string $path
-	 *
-	 * @return string
-	 */
-	private function ocrFileFromPath(string $path): string {
-		$this->logger->debug('generating the TesseractOCR wrapper', ['path' => $path]);
-
-		$ocr = new TesseractOCR(
-			$path,
-			new PrioritizedTesseractCommand($this->processPriorityService)
-		);
-		$ocr->threadLimit($this->configService->getEffectiveThreadLimit());
-		$languages = $this->configService->getLanguages();
-		$ocr->command->options[] = Option::psm($this->configService->getPageSegmentationMode());
-		$ocr->command->options[] = static fn (string $_version): string => '-l ' . implode('+', $languages);
-		$this->logger->debug('running the OCR command', ['command' => $ocr->command]);
-
-		try {
-			$result = $ocr->run();
-			$this->logger->debug('OCR command ran smoothly');
-		} catch (Throwable $e) {
-			$this->logger->notice('failed to OCR', [
-				'exception' => $e,
-				'path' => $path,
-				'cmd' => $ocr->command,
-				'lang' => $languages
-			]);
-			$result = '';
-		}
-
-		return $result;
-	}
-
-
-	/**
-	 * @param AFilesDocument&IIndexDocument $document
-	 * @param File $file
-	 *
-	 * @return bool
-	 */
-	private function ocrPdf(AFilesDocument&IIndexDocument $document, File $file): bool {
-		if (!$this->isPdf($document)) {
-			return false;
-		}
-
-		if (!$this->configService->isPdfEnabled()) {
-			return true;
-		}
-
-		$this->logger->debug('looks like we\'re working on a PDF file');
-
-		try {
-			$content = $this->ocrJobLimiter->run(function () use ($file): string {
-				return $this->localFileService->runWithLocalFile(
-					$file,
-					fn (string $path): string => $this->ocrPdfFromPath($path)
-				);
-			});
-		} catch (Throwable $e) {
-			$this->logger->notice('failed to ocrPdf', ['exception' => $e, 'document' => $document]);
-			throw $e;
-		}
-
-		$this->logger->debug('Saving the data into the IndexDocument');
-		$document->addPart('ocr', $content);
-
-		return true;
-	}
-
-
-	/**
-	 * @param string $path
-	 *
-	 * @return string
-	 */
-	private function ocrPdfFromPath(string $path): string {
-		$pages = $this->pdfContentInspector->getPageCount($path);
-		if ($pages === null) {
-			$pages = (new Pdf($path))->pageCount();
-		}
-		$this->logger->debug('PDF contains ' . $pages . ' page(s)');
-
-		$limit = $this->configService->getPdfPageLimit();
-		$pages = ($limit > 0 && $pages > $limit) ? $limit : $pages;
-		$this->logger->debug('App will now ocr ' . $pages . ' page(s)');
-		if ($pages < 1) {
-			return '';
-		}
-
-		$ocrCandidatePages = $this->pdfContentInspector->findOcrCandidatePages($path, $pages);
-		if ($ocrCandidatePages === null) {
-			$this->logger->debug(
-				'Skipping PDF OCR because meaningful raster image inspection is unavailable'
-			);
-
-			return '';
-		}
-
-		$pagesToOcr = array_keys($ocrCandidatePages);
-		if ($pagesToOcr === []) {
-			$this->logger->debug('Skipping PDF OCR because no meaningful raster image was found');
-
-			return '';
-		}
-
-		return $this->localFileService->runWithTemporaryFolder(
-			function (string $temporaryFolder) use ($path, $pagesToOcr): string {
-				$renderedPages = $this->pdfPageRenderer->render(
-					$path,
-					$pagesToOcr,
-					$temporaryFolder
-				);
-				if ($renderedPages === null) {
-					$this->logger->debug('Falling back to Imagick PDF page rendering');
-					$renderedPages = $this->renderPdfPagesWithImagick(
-						$path,
-						$pagesToOcr,
-						$temporaryFolder
-					);
-				}
-
-				$ocrContent = $this->ocrFilesFromPaths(
-					array_values($renderedPages),
-					$temporaryFolder
-				);
-				$ocrByPage = $this->splitOcrContentByPage(
-					$ocrContent,
-					array_keys($renderedPages)
-				);
-
-				$pageContent = array_filter(
-					array_map('trim', array_values($ocrByPage)),
-					static fn (string $content): bool => $content !== ''
-				);
-
-				return implode("\n", $pageContent);
-			}
-		);
-	}
-
-
-	/**
-	 * @param list<int> $pages
-	 *
-	 * @return array<int, string>
-	 */
-	private function renderPdfPagesWithImagick(
-		string $path,
-		array $pages,
-		string $outputDirectory
-	): array {
-		$previousThreadLimit = $this->setImagickThreadLimit();
-		try {
-			$pdf = new Pdf($path);
-			$renderedPages = [];
-			foreach ($pages as $page) {
-				$tmpPath = $outputDirectory . DIRECTORY_SEPARATOR . 'page-' . $page . '.jpg';
-				try {
-					$pdf->selectPage($page);
-					$pdf->save($tmpPath);
-					if (is_file($tmpPath)) {
-						$renderedPages[$page] = $tmpPath;
-					}
-				} catch (PageDoesNotExist $e) {
-					$this->logger->notice('PDF page does not exist', ['exception' => $e, 'page' => $page]);
-				} catch (Throwable $e) {
-					$this->logger->notice('Failed to render PDF page', ['exception' => $e, 'page' => $page]);
-				}
-			}
-
-			return $renderedPages;
-		} finally {
-			$this->restoreImagickThreadLimit($previousThreadLimit);
-		}
-	}
-
-
-	private function setImagickThreadLimit(): ?int {
-		try {
-			$previousLimit = \Imagick::getResourceLimit(\Imagick::RESOURCETYPE_THREAD);
-			\Imagick::setResourceLimit(
-				\Imagick::RESOURCETYPE_THREAD,
-				$this->configService->getEffectiveThreadLimit()
-			);
-
-			return $previousLimit;
-		} catch (Throwable $e) {
-			$this->logger->debug('Could not apply the OCR thread limit to Imagick', ['exception' => $e]);
-
-			return null;
-		}
-	}
-
-
-	private function restoreImagickThreadLimit(?int $previousLimit): void {
-		if ($previousLimit === null) {
-			return;
-		}
-
-		try {
-			\Imagick::setResourceLimit(\Imagick::RESOURCETYPE_THREAD, $previousLimit);
-		} catch (Throwable $e) {
-			$this->logger->debug('Could not restore the Imagick thread limit', ['exception' => $e]);
-		}
-	}
-
-
-	/**
-	 * @param list<string> $paths
-	 */
-	private function ocrFilesFromPaths(array $paths, string $temporaryFolder): string {
-		if ($paths === []) {
-			return '';
-		}
-		if (count($paths) === 1) {
-			return $this->ocrFileFromPath($paths[0]);
-		}
-
-		$listPath = $temporaryFolder . DIRECTORY_SEPARATOR . 'pages.txt';
-		if (file_put_contents($listPath, implode(PHP_EOL, $paths) . PHP_EOL) === false) {
-			$this->logger->notice('Failed to create the Tesseract PDF page list');
-
-			return '';
-		}
-
-		return $this->ocrFileFromPath($listPath);
-	}
-
-
-	/**
-	 * @param list<int> $pages
-	 *
-	 * @return array<int, string>
-	 */
-	private function splitOcrContentByPage(string $content, array $pages): array {
-		if ($pages === []) {
-			return [];
-		}
-
-		$pageContent = explode("\f", $content);
-		if (count($pageContent) !== count($pages)) {
-			$this->logger->debug(
-				'Tesseract returned an unexpected number of PDF page results',
-				['expected' => count($pages), 'actual' => count($pageContent)]
-			);
-
-			return [$pages[0] => trim($content)];
-		}
-
-		$result = [];
-		foreach ($pages as $index => $page) {
-			$result[$page] = trim($pageContent[$index]);
-		}
-
-		return $result;
-	}
-
-
-	/**
-	 * @param string $extension
-	 *
-	 * @return bool
-	 */
-	private function parsedExtension(string $extension): bool {
-		$ocrExtensions = [
-			'png',
-			'jpg',
-			'jpeg',
-			'tif',
-			'tiff',
-			'djv',
-			'djvu',
-			'pdf',
-		];
-
-		return in_array(strtolower($extension), $ocrExtensions, true);
-	}
-
-
-	private function isPdf(AFilesDocument $document): bool {
 		$mimeType = strtolower(trim(explode(';', $document->getMimetype(), 2)[0]));
+		if ($mimeType === 'application/octet-stream') {
+			$mimeType = self::MIME_TYPES[strtolower($file->getExtension())] ?? '';
+		}
+		$isPdf = $mimeType === 'application/pdf';
+		if (!in_array($mimeType, self::MIME_TYPES, true) || ($isPdf && !$this->configService->isPdfEnabled())) {
+			return;
+		}
 
-		return $mimeType === 'application/pdf'
-			|| strtolower(pathinfo($document->getPath(), PATHINFO_EXTENSION)) === 'pdf';
+		$content = $this->extractText($file, $mimeType, $isPdf);
+		if ($content === '') {
+			return;
+		}
+		if ($isPdf) {
+			$document->addPart('ocr', $content);
+		} else {
+			$document->setContent($content);
+		}
+	}
+
+	public function onSearchRequest(GenericEvent $event): void {
+		$request = $event->getArgument('request');
+		if ($request instanceof ISearchRequest) {
+			$request->addPart('ocr');
+		}
+	}
+
+	private function extractText(File $file, string $mimeType, bool $isPdf): string {
+		$stream = $file->fopen('r');
+		if ($stream === false) {
+			throw new RuntimeException('Unable to open the file for OCR.');
+		}
+
+		try {
+			// The URL is controlled by the server operator, never by file metadata or a request.
+			$url = getenv('TIKA_OCR_URL') ?: 'http://tika:9998/rmeta/preset/nextcloud-ocr/text';
+			$response = $this->clientService->newClient()->put($url, [
+				'body' => $stream,
+				'headers' => ['Content-Type' => $mimeType, 'Accept' => 'application/json'],
+				'connect_timeout' => 5,
+				'timeout' => 165,
+				'allow_redirects' => false,
+				'nextcloud' => ['allow_local_address' => true],
+			]);
+			if ($response->getStatusCode() !== 200) {
+				throw new RuntimeException('Tika OCR returned HTTP ' . $response->getStatusCode());
+			}
+			$metadata = json_decode((string)$response->getBody(), true, flags: JSON_THROW_ON_ERROR);
+		} finally {
+			if (is_resource($stream)) {
+				fclose($stream);
+			}
+		}
+
+		if (!is_array($metadata) || $metadata === [] || !array_is_list($metadata)) {
+			throw new RuntimeException('Invalid Tika OCR response.');
+		}
+
+		$text = [];
+		foreach ($metadata as $item) {
+			// The files provider already indexes native PDF text. Only add OCR from inline images.
+			if ($isPdf && (($item['tk:embedded-resource-type'] ?? null) !== 'INLINE'
+				|| ($item['tk:embedded-depth'] ?? null) !== '1')) {
+				continue;
+			}
+			$type = $item['Content-Type'] ?? '';
+			$content = $item['tk:content'] ?? '';
+			if (is_string($type) && str_starts_with($type, 'image/') && is_string($content) && trim($content) !== '') {
+				$text[] = trim($content);
+			}
+		}
+
+		return implode("\n", array_unique($text));
 	}
 }

@@ -40,83 +40,20 @@ class ConfigServiceTest extends TestCase {
 	}
 
 
-	public function testDefaultsAreReasonable(): void {
-		self::assertSame([
-			ConfigService::TESSERACT_ENABLED => '1',
-			ConfigService::TESSERACT_PSM => '4',
-			ConfigService::TESSERACT_LANG => 'eng',
-			ConfigService::TESSERACT_PDF => '0',
-			ConfigService::TESSERACT_PDF_LIMIT => '0',
-			ConfigService::TESSERACT_CPU_BUDGET => (string)$this->service->getCpuBudget(),
-			ConfigService::TESSERACT_PARALLEL_JOBS => (string)$this->service->getParallelJobs(),
-			ConfigService::TESSERACT_THREADS => '1',
-		], $this->service->getConfig());
+	public function testPreservesExistingFlagsAndDefaults(): void {
 		self::assertTrue($this->service->isEnabled());
 		self::assertFalse($this->service->isPdfEnabled());
-		self::assertSame(4, $this->service->getPageSegmentationMode());
-		self::assertSame(['eng'], $this->service->getLanguages());
-		self::assertSame(0, $this->service->getPdfPageLimit());
-		self::assertGreaterThanOrEqual(1, $this->service->getCpuBudget());
-		self::assertGreaterThanOrEqual(1, $this->service->getParallelJobs());
-		self::assertSame(1, $this->service->getThreadLimit());
-		self::assertSame('1', $this->service->getDefaultValue(ConfigService::TESSERACT_ENABLED));
-		self::assertSame('', $this->service->getDefaultValue('unknown'));
-		self::assertLessThanOrEqual(
-			$this->service->getCpuBudget(),
-			$this->service->getEffectiveParallelJobs() * $this->service->getEffectiveThreadLimit()
-		);
-	}
 
-
-	public function testSettingsAreNormalizedAndBounded(): void {
-		$this->service->setConfig([
-			ConfigService::TESSERACT_ENABLED => 'true',
-			ConfigService::TESSERACT_PDF => 1,
-			ConfigService::TESSERACT_PSM => '13; touch /tmp/injected',
-			ConfigService::TESSERACT_LANG => 'eng, fra;rm -rf /,deu,script/Latin,eng',
-			ConfigService::TESSERACT_PDF_LIMIT => '999999999',
-			ConfigService::TESSERACT_CPU_BUDGET => '999999999',
-			ConfigService::TESSERACT_PARALLEL_JOBS => '999999999',
-			ConfigService::TESSERACT_THREADS => '-20',
-		]);
-
-		self::assertTrue($this->service->isEnabled());
+		$this->values['tesseract_enabled'] = '0';
+		$this->values['tesseract_pdf'] = '1';
+		self::assertFalse($this->service->isEnabled());
 		self::assertTrue($this->service->isPdfEnabled());
-		self::assertSame(4, $this->service->getPageSegmentationMode());
-		self::assertSame(['eng', 'deu', 'script/Latin'], $this->service->getLanguages());
-		self::assertSame(100000, $this->service->getPdfPageLimit());
-		self::assertSame(256, $this->service->getCpuBudget());
-		self::assertSame(256, $this->service->getParallelJobs());
-		self::assertSame(1, $this->service->getThreadLimit());
 	}
 
+	public function testOnlyFlagsCanBeWritten(): void {
+		$this->service->setFlag('tesseract_pdf', true);
+		$this->service->setFlag('tesseract_threads', 10);
 
-	public function testEffectiveLimitsCannotExceedCpuBudget(): void {
-		$this->service->setConfig([
-			ConfigService::TESSERACT_CPU_BUDGET => '5',
-			ConfigService::TESSERACT_PARALLEL_JOBS => '12',
-			ConfigService::TESSERACT_THREADS => '2',
-		]);
-
-		self::assertSame(2, $this->service->getEffectiveThreadLimit());
-		self::assertSame(2, $this->service->getEffectiveParallelJobs());
-		self::assertLessThanOrEqual(
-			$this->service->getCpuBudget(),
-			$this->service->getEffectiveParallelJobs() * $this->service->getEffectiveThreadLimit()
-		);
-
-		$this->service->setConfig([ConfigService::TESSERACT_THREADS => '12']);
-		self::assertSame(5, $this->service->getEffectiveThreadLimit());
-		self::assertSame(1, $this->service->getEffectiveParallelJobs());
-	}
-
-
-	public function testUnsafeLegacyValuesAreNormalizedWhenRead(): void {
-		$this->values[ConfigService::TESSERACT_LANG] = 'eng; touch /tmp/injected';
-		$this->values[ConfigService::TESSERACT_PSM] = '4; whoami';
-
-		self::assertSame(['eng'], $this->service->getLanguages());
-		self::assertSame(4, $this->service->getPageSegmentationMode());
-		self::assertSame('eng', $this->service->getConfig()[ConfigService::TESSERACT_LANG]);
+		self::assertSame(['tesseract_pdf' => '1'], $this->values);
 	}
 }
